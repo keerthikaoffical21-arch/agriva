@@ -1,0 +1,272 @@
+<?php
+namespace Agriva\Models;
+
+use Agriva\Core\Database;
+use Agriva\Core\Auth;
+use PDO;
+
+class Product {
+    /**
+     * Get all active products with today's live price and availability
+     */
+    public static function getAllAvailable(array $filters = []): array {
+        $db = Database::getConnection();
+        $today = date('Y-m-d');
+
+        $sql = "
+            SELECT 
+                p.*,
+                c.slug as category_slug, c.name_en as category_name_en, c.name_ta as category_name_ta,
+                f.id as farmer_id, f.rating as farmer_rating, f.reviews_count as farmer_reviews_count,
+                fm.farm_name, fm.farm_name_ta, fm.district, fm.is_organic_certified, fm.latitude as farm_lat, fm.longitude as farm_lng,
+                COALESCE(pda.daily_price, p.base_price) as current_price,
+                COALESCE(pda.available_qty, 0) as today_available_qty,
+                COALESCE(pda.remaining_qty, 0) as today_remaining_qty,
+                COALESCE(pda.is_available, 0) as is_available_today,
+                COALESCE(pda.harvest_time_notes, 'Harvested Fresh Today') as harvest_notes_en,
+                COALESCE(pda.harvest_time_notes_ta, 'இன்று புதியதாக அறுவடை செய்யப்பட்டது') as harvest_notes_ta
+            FROM products p
+            JOIN categories c ON p.category_id = c.id
+            JOIN farmers f ON p.farmer_id = f.id
+            JOIN farms fm ON fm.farmer_id = f.id
+            LEFT JOIN product_daily_availability pda 
+                ON pda.product_id = p.id AND pda.availability_date = :today
+            WHERE p.status = 'active'
+        ";
+
+        $params = [':today' => $today];
+
+        if (!empty($filters['category'])) {
+            $sql .= " AND c.slug = :category";
+            $params[':category'] = $filters['category'];
+        }
+
+        if (!empty($filters['organic_only'])) {
+            $sql .= " AND p.is_organic = 1";
+        }
+
+        if (!empty($filters['farmer_id'])) {
+            $sql .= " AND p.farmer_id = :farmer_id";
+            $params[':farmer_id'] = $filters['farmer_id'];
+        }
+
+        if (!empty($filters['in_stock_only'])) {
+            $sql .= " AND COALESCE(pda.remaining_qty, 0) > 0 AND COALESCE(pda.is_available, 0) = 1";
+        }
+
+        if (!empty($filters['search'])) {
+            $sql .= " AND (p.title_en LIKE :search OR p.title_ta LIKE :search OR fm.farm_name LIKE :search OR fm.district LIKE :search)";
+            $params[':search'] = '%' . $filters['search'] . '%';
+        }
+
+        if (!empty($filters['max_price'])) {
+            $sql .= " AND COALESCE(pda.daily_price, p.base_price) <= :max_price";
+            $params[':max_price'] = $filters['max_price'];
+        }
+
+        // Sorting
+        $sort = $filters['sort'] ?? 'popular';
+        switch ($sort) {
+            case 'price_low':
+                $sql .= " ORDER BY current_price ASC";
+                break;
+            case 'price_high':
+                $sql .= " ORDER BY current_price DESC";
+                break;
+            case 'rating':
+                $sql .= " ORDER BY p.rating DESC, p.reviews_count DESC";
+                break;
+            case 'freshness':
+                $sql .= " ORDER BY p.harvest_freshness_hours ASC";
+                break;
+            default:
+                $sql .= " ORDER BY is_available_today DESC, p.rating DESC, p.id DESC";
+                break;
+        }
+
+        $stmt = $db->prepare($sql);
+        $stmt->execute($params);
+        return $stmt->fetchAll();
+    }
+
+    /**
+     * Get single product detail by ID with full farmer & farm information
+     */
+    public static function getById(int $id): ?array {
+        $db = Database::getConnection();
+        $today = date('Y-m-d');
+
+        $stmt = $db->prepare("
+            SELECT 
+                p.*,
+                c.slug as category_slug, c.name_en as category_name_en, c.name_ta as category_name_ta,
+                f.id as farmer_id, f.rating as farmer_rating, f.reviews_count as farmer_reviews_count,
+                f.farmer_code, f.verification_status as farmer_verification,
+                u.full_name as farmer_name, u.phone as farmer_phone,
+                fm.id as farm_id, fm.farm_name, fm.farm_name_ta, fm.about_story, fm.about_story_ta,
+                fm.address as farm_address, fm.district as farm_district, fm.pincode as farm_pincode,
+                fm.latitude as farm_lat, fm.longitude as farm_lng, fm.is_organic_certified, fm.organic_cert_number,
+                fm.pickup_instructions, fm.banner_image as farm_banner,
+                COALESCE(pda.daily_price, p.base_price) as current_price,
+                COALESCE(pda.available_qty, 0) as today_available_qty,
+                COALESCE(pda.remaining_qty, 0) as today_remaining_qty,
+                COALESCE(pda.is_available, 0) as is_available_today,
+                COALESCE(pda.harvest_time_notes, 'Harvested Fresh Today') as harvest_notes_en,
+                COALESCE(pda.harvest_time_notes_ta, 'இன்று புதியதாக அறுவடை செய்யப்பட்டது') as harvest_notes_ta
+            FROM products p
+            JOIN categories c ON p.category_id = c.id
+            JOIN farmers f ON p.farmer_id = f.id
+            JOIN users u ON f.user_id = u.id
+            JOIN farms fm ON fm.farmer_id = f.id
+            LEFT JOIN product_daily_availability pda 
+                ON pda.product_id = p.id AND pda.availability_date = :today
+            WHERE p.id = :id
+            LIMIT 1
+        ");
+
+        $stmt->execute([':id' => $id, ':today' => $today]);
+        $product = $stmt->fetch();
+        return $product ?: null;
+    }
+
+    /**
+     * Get products by Farmer ID
+     */
+    public static function getByFarmer(int $farmerId): array {
+        $db = Database::getConnection();
+        $today = date('Y-m-d');
+
+        $stmt = $db->prepare("
+            SELECT 
+                p.*,
+                c.name_en as category_name_en, c.name_ta as category_name_ta,
+                COALESCE(pda.daily_price, p.base_price) as today_price,
+                COALESCE(pda.available_qty, 0) as today_available_qty,
+                COALESCE(pda.remaining_qty, 0) as today_remaining_qty,
+                COALESCE(pda.is_available, 0) as is_available_today,
+                pda.harvest_time_notes, pda.harvest_time_notes_ta
+            FROM products p
+            JOIN categories c ON p.category_id = c.id
+            LEFT JOIN product_daily_availability pda 
+                ON pda.product_id = p.id AND pda.availability_date = :today
+            WHERE p.farmer_id = :farmer_id AND p.status != 'archived'
+            ORDER BY p.id DESC
+        ");
+        $stmt->execute([':farmer_id' => $farmerId, ':today' => $today]);
+        return $stmt->fetchAll();
+    }
+
+    /**
+     * Farmer updates daily price, quantity, and availability
+     */
+    public static function updateDailyAvailability(int $farmerId, int $productId, array $data): array {
+        $db = Database::getConnection();
+        $today = $data['date'] ?? date('Y-m-d');
+
+        // Verify farmer owns the product
+        $checkStmt = $db->prepare("SELECT id, base_price FROM products WHERE id = :pid AND farmer_id = :fid LIMIT 1");
+        $checkStmt->execute([':pid' => $productId, ':fid' => $farmerId]);
+        $product = $checkStmt->fetch();
+
+        if (!$product) {
+            return ['success' => false, 'message' => 'Product not found or unauthorized.'];
+        }
+
+        $dailyPrice = (float)($data['daily_price'] ?? $product['base_price']);
+        $availableQty = (float)($data['available_qty'] ?? 0);
+        $isAvailable = !empty($data['is_available']) ? 1 : 0;
+        $harvestNotesEn = $data['harvest_time_notes'] ?? 'Harvested Fresh Today';
+        $harvestNotesTa = $data['harvest_time_notes_ta'] ?? 'இன்று புதியதாக அறுவடை செய்யப்பட்டது';
+
+        // Check if row already exists for today
+        $stmt = $db->prepare("
+            INSERT INTO product_daily_availability 
+                (product_id, availability_date, daily_price, available_qty, remaining_qty, is_available, harvest_time_notes, harvest_time_notes_ta)
+            VALUES 
+                (:pid, :date, :price, :qty, :rem_qty, :avail, :notes_en, :notes_ta)
+            ON DUPLICATE KEY UPDATE
+                daily_price = VALUES(daily_price),
+                available_qty = VALUES(available_qty),
+                remaining_qty = VALUES(available_qty),
+                is_available = VALUES(is_available),
+                harvest_time_notes = VALUES(harvest_time_notes),
+                harvest_time_notes_ta = VALUES(harvest_time_notes_ta),
+                updated_at = NOW()
+        ");
+
+        $stmt->execute([
+            ':pid' => $productId,
+            ':date' => $today,
+            ':price' => $dailyPrice,
+            ':qty' => $availableQty,
+            ':rem_qty' => $availableQty,
+            ':avail' => $isAvailable,
+            ':notes_en' => $harvestNotesEn,
+            ':notes_ta' => $harvestNotesTa
+        ]);
+
+        Auth::logAudit(Auth::id(), 'UPDATE_DAILY_AVAILABILITY', 'product_daily_availability', $productId, [
+            'date' => $today,
+            'price' => $dailyPrice,
+            'available_qty' => $availableQty,
+            'is_available' => $isAvailable
+        ]);
+
+        return ['success' => true, 'message_en' => 'Daily availability & price updated successfully!', 'message_ta' => 'தினசரி இருப்பு மற்றும் விலை வெற்றிகரமாக புதுப்பிக்கப்பட்டது!'];
+    }
+
+    /**
+     * Create new product
+     */
+    public static function create(int $farmerId, array $data): int {
+        $db = Database::getConnection();
+
+        $stmt = $db->prepare("
+            INSERT INTO products 
+                (farmer_id, category_id, title_en, title_ta, description_en, description_ta, unit, unit_value, base_price, image_url, is_organic, harvest_freshness_hours, shelf_life_days, storage_type, min_order_qty, max_order_qty, status)
+            VALUES 
+                (:fid, :cid, :ten, :tta, :den, :dta, :unit, :uval, :price, :img, :org, :fresh, :shelf, :store, :minq, :maxq, 'active')
+        ");
+
+        $stmt->execute([
+            ':fid' => $farmerId,
+            ':cid' => $data['category_id'],
+            ':ten' => $data['title_en'],
+            ':tta' => $data['title_ta'],
+            ':den' => $data['description_en'] ?? '',
+            ':dta' => $data['description_ta'] ?? '',
+            ':unit' => $data['unit'] ?? 'kg',
+            ':uval' => $data['unit_value'] ?? '1 kg',
+            ':price' => $data['base_price'],
+            ':img' => $data['image_url'] ?? 'https://images.unsplash.com/photo-1540420773420-3366772f4999?auto=format&fit=crop&w=600&q=80',
+            ':org' => !empty($data['is_organic']) ? 1 : 0,
+            ':fresh' => $data['harvest_freshness_hours'] ?? 24,
+            ':shelf' => $data['shelf_life_days'] ?? 3,
+            ':store' => $data['storage_type'] ?? 'ambient',
+            ':minq' => $data['min_order_qty'] ?? 1,
+            ':maxq' => $data['max_order_qty'] ?? 50
+        ]);
+
+        $productId = (int)$db->lastInsertId();
+
+        // Also seed initial daily availability for today
+        self::updateDailyAvailability($farmerId, $productId, [
+            'date' => date('Y-m-d'),
+            'daily_price' => $data['base_price'],
+            'available_qty' => $data['available_qty'] ?? 20.0,
+            'is_available' => 1
+        ]);
+
+        Auth::logAudit(Auth::id(), 'CREATE_PRODUCT', 'products', $productId, ['title' => $data['title_en']]);
+
+        return $productId;
+    }
+
+    /**
+     * Get all categories
+     */
+    public static function getCategories(): array {
+        $db = Database::getConnection();
+        return $db->query("SELECT * FROM categories WHERE is_active = 1 ORDER BY display_order ASC")->fetchAll();
+    }
+}

@@ -1,0 +1,39 @@
+<?php
+/**
+ * AGRIVA Configuration
+ */
+
+define('APP_NAME', 'AGRIVA');
+define('APP_TAGLINE_EN', 'Direct from Nature to Your Doorstep');
+define('APP_TAGLINE_TA', 'இயற்கையின் மடியிலிருந்து உங்கள் இல்லத்திற்கு');
+define('APP_URL', 'http://localhost:8080');
+
+// Database Configuration
+define('DB_HOST', '127.0.0.1');
+define('DB_PORT', '3306');
+define('DB_NAME', 'agriva_db');
+define('DB_USER', 'root');
+define('DB_PASS', '');
+define('DB_CHARSET', 'utf8mb4');
+
+// Business & Operational Constants
+define('PLATFORM_COMMISSION_PCT', 5.0); // 5%
+define('BASE_DELIVERY_FEE', 35.00);     // ₹35 base
+define('DELIVERY_FEE_PER_KM', 7.00);    // ₹7 per km
+define('DELIVERY_PARTNER_SHARE_PCT', 80.0); // 80% of delivery fee to driver
+define('PLATFORM_SERVICE_FEE', 10.00);  // ₹10 platform convenience fee
+
+// Security & Sessions
+define('SESSION_LIFETIME', 86400 * 7); // 7 days
+define('CSRF_TOKEN_KEY', '_agriva_csrf_token');
+
+// Directory paths
+define('ROOT_PATH', dirname(__DIR__));
+define('SRC_PATH', ROOT_PATH . '/src');
+define('VIEWS_PATH', ROOT_PATH . '/views');
+define('UPLOADS_PATH', ROOT_PATH . '/public/uploads');
+
+// Default Language
+if (!defined('DEFAULT_LANG')) {
+    define('DEFAULT_LANG', 'en');
+}
