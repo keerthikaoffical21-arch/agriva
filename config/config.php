@@ -6,7 +6,10 @@
 define('APP_NAME', 'AGRIVA');
 define('APP_TAGLINE_EN', 'Direct from Nature to Your Doorstep');
 define('APP_TAGLINE_TA', 'இயற்கையின் மடியிலிருந்து உங்கள் இல்லத்திற்கு');
-define('APP_URL', 'http://localhost:8080');
+// Auto-detect URL so it works both locally and on Vercel
+$_scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
+$_host   = $_SERVER['HTTP_HOST'] ?? 'localhost:8080';
+define('APP_URL', $_scheme . '://' . $_host);
 
 // Database Configuration
 define('DB_HOST', '127.0.0.1');
